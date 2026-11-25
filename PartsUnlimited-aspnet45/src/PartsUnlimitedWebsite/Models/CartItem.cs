@@ -19,4 +19,4 @@ namespace PartsUnlimited.Models
         public virtual Product Product { get; set; }
     }
 }
-// My first Git modification
+// Updated comment for staging exercise
