@@ -1,5 +1,6 @@
-# Docs for the Azure Web Apps Deploy action: https://github.com/Azure/webapps-deploy
-# More GitHub Actions for Azure: https://github.com/Azure/actions
+
+# Docs for the Azure Web Apps Deploy action:
+# https://github.com/Azure/webapps-deploy
 
 name: Build and deploy ASP app to Azure Web App - PartsUnlimitedE2E
 
@@ -13,10 +14,11 @@ jobs:
   build:
     runs-on: windows-latest
     permissions:
-      contents: read #This is required for actions/checkout
+      contents: read
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Setup MSBuild path
         uses: microsoft/setup-msbuild@v1.0.2
@@ -30,25 +32,35 @@ jobs:
       - name: Publish to folder
         run: msbuild .\PartsUnlimited-aspnet45\src\PartsUnlimitedWebsite\PartsUnlimitedWebsite.csproj /nologo /verbosity:m /t:Build /t:pipelinePreDeployCopyAllFilesToOneFolder /p:_PackageTempDir="D:\a\PartsUnlimitedE2E\published\"
 
+      - name: Check published files
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "D:\a\PartsUnlimitedE2E\published")) {
+            throw "Published folder was not created"
+          }
+          Get-ChildItem "D:\a\PartsUnlimitedE2E\published" -Recurse |
+            Select-Object -First 20 FullName
+
       - name: Upload artifact for deployment job
         uses: actions/upload-artifact@v4
         with:
           name: ASP-app
-          path: 'D:\a\PartsUnlimitedE2E\published'
+          path: 'D:\a\PartsUnlimitedE2E\published\**'
 
   deploy:
     runs-on: windows-latest
     needs: build
     permissions:
-      id-token: write #This is required for requesting the JWT
-      contents: read #This is required for actions/checkout
+      id-token: write
+      contents: read
 
     steps:
       - name: Download artifact from build job
         uses: actions/download-artifact@v4
         with:
           name: ASP-app
-      
+          path: ./published
+
       - name: Login to Azure
         uses: azure/login@v2
         with:
@@ -62,5 +74,4 @@ jobs:
         with:
           app-name: 'PartsUnlimitedE2E'
           slot-name: 'Production'
-          package: .
-          
+          package: ./published
