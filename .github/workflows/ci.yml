@@ -1,0 +1,96 @@
+﻿name: PartsUnlimited CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Setup NuGet
+        uses: NuGet/setup-nuget@v2
+
+      - name: Restore NuGet packages
+        run: nuget restore PartsUnlimited-aspnet45/PartsUnlimited.sln -PackagesDirectory PartsUnlimited-aspnet45/packages
+
+      - name: Install .NET Framework reference assemblies
+        shell: pwsh
+        run: |
+          $packages = Join-Path $env:GITHUB_WORKSPACE "PartsUnlimited-aspnet45\packages"
+
+          nuget install Microsoft.NETFramework.ReferenceAssemblies.net451 -Version 1.0.3 -OutputDirectory $packages -NonInteractive
+          nuget install Microsoft.NETFramework.ReferenceAssemblies.net452 -Version 1.0.3 -OutputDirectory $packages -NonInteractive
+          nuget install Microsoft.NETFramework.ReferenceAssemblies.net461 -Version 1.0.3 -OutputDirectory $packages -NonInteractive
+
+          $referenceRoot = Join-Path $env:RUNNER_TEMP "PartsUnlimitedFrameworkReferences"
+          $frameworkRoot = Join-Path $referenceRoot ".NETFramework"
+
+          New-Item -ItemType Directory -Path $frameworkRoot -Force | Out-Null
+
+          $versions = @(
+            @{ Package = "net451"; Framework = "v4.5.1" },
+            @{ Package = "net452"; Framework = "v4.5.2" },
+            @{ Package = "net461"; Framework = "v4.6.1" }
+          )
+
+          foreach ($item in $versions) {
+            $source = Join-Path $packages "Microsoft.NETFramework.ReferenceAssemblies.$($item.Package).1.0.3\build\.NETFramework\$($item.Framework)"
+            Copy-Item -Path $source -Destination $frameworkRoot -Recurse -Force
+          }
+
+          "FRAMEWORK_REFERENCE_ROOT=$referenceRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build C# projects
+        shell: pwsh
+        run: |
+          $projects = @(
+            "PartsUnlimited-aspnet45/src/PartsUnlimitedWebsite/PartsUnlimitedWebsite.csproj",
+            "PartsUnlimited-aspnet45/test/PartsUnlimited.UnitTests/PartsUnlimited.UnitTests.csproj",
+            "PartsUnlimited-aspnet45/test/FabrikamFiber.SeleniumTests/FabrikamFiber.SeleniumTests.csproj"
+          )
+
+          foreach ($project in $projects) {
+            msbuild $project /m /p:Configuration=Release "/p:TargetFrameworkRootPath=$env:FRAMEWORK_REFERENCE_ROOT" /v:minimal
+
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          }
+
+      - name: Run MSTest unit tests
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vstest = & $vswhere -latest -products '*' -find '**\vstest.console.exe' | Select-Object -First 1
+
+          if (-not $vstest) {
+            throw "vstest.console.exe not found"
+          }
+
+          $testDirectory = Join-Path $env:GITHUB_WORKSPACE "PartsUnlimited-aspnet45\test\PartsUnlimited.UnitTests\bin\Release"
+          $testDll = Join-Path $testDirectory "PartsUnlimited.UnitTests.dll"
+
+          & $vstest $testDll "/TestAdapterPath:$testDirectory" "/Logger:trx"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mstest-results
+          path: '**/*.trx'
+          if-no-files-found: warn
