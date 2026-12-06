@@ -14,7 +14,22 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Verify Windows Docker engine
+        shell: pwsh
+        run: |
+          docker version
 
+          if ($LASTEXITCODE -ne 0) {
+            throw "Docker engine is not available"
+          }
+
+          $osType = docker info --format '{{.OSType}}'
+
+          Write-Host "Docker OS type: $osType"
+
+          if ($osType -ne "windows") {
+            throw "Windows containers are required"
+          }
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
