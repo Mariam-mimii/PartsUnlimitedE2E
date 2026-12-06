@@ -1,7 +1,4 @@
 
-# Docs for the Azure Web Apps Deploy action:
-# https://github.com/Azure/webapps-deploy
-
 name: Build and deploy ASP app to Azure Web App - PartsUnlimitedE2E
 
 on:
@@ -12,7 +9,8 @@ on:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2022
+
     permissions:
       contents: read
 
@@ -20,42 +18,90 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup MSBuild path
-        uses: microsoft/setup-msbuild@v1.0.2
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
 
       - name: Setup NuGet
-        uses: NuGet/setup-nuget@v1.0.5
+        uses: NuGet/setup-nuget@v2
 
       - name: Restore NuGet packages
-        run: nuget restore .\PartsUnlimited-aspnet45\PartsUnlimited.sln
+        run: nuget restore PartsUnlimited-aspnet45/PartsUnlimited.sln -PackagesDirectory PartsUnlimited-aspnet45/packages
 
-      - name: Publish to folder
-        run: msbuild .\PartsUnlimited-aspnet45\src\PartsUnlimitedWebsite\PartsUnlimitedWebsite.csproj /nologo /verbosity:m /t:Build /t:pipelinePreDeployCopyAllFilesToOneFolder /p:_PackageTempDir="D:\a\PartsUnlimitedE2E\published\"
-
-      - name: Check published files
+      - name: Install .NET Framework reference assemblies
         shell: pwsh
         run: |
-          if (-not (Test-Path "D:\a\PartsUnlimitedE2E\published")) {
-            throw "Published folder was not created"
-          }
-          Get-ChildItem "D:\a\PartsUnlimitedE2E\published" -Recurse |
-            Select-Object -First 20 FullName
+          $packages = Join-Path $env:GITHUB_WORKSPACE "PartsUnlimited-aspnet45\packages"
 
-      - name: Upload artifact for deployment job
+          nuget install Microsoft.NETFramework.ReferenceAssemblies.net451 -Version 1.0.3 -OutputDirectory $packages -NonInteractive
+          nuget install Microsoft.NETFramework.ReferenceAssemblies.net452 -Version 1.0.3 -OutputDirectory $packages -NonInteractive
+          nuget install Microsoft.NETFramework.ReferenceAssemblies.net461 -Version 1.0.3 -OutputDirectory $packages -NonInteractive
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to install .NET Framework reference assemblies"
+          }
+
+          $referenceRoot = Join-Path $env:RUNNER_TEMP "PartsUnlimitedFrameworkReferences"
+          $frameworkRoot = Join-Path $referenceRoot ".NETFramework"
+
+          New-Item -ItemType Directory -Path $frameworkRoot -Force | Out-Null
+
+          $versions = @(
+            @{ Package = "net451"; Framework = "v4.5.1" },
+            @{ Package = "net452"; Framework = "v4.5.2" },
+            @{ Package = "net461"; Framework = "v4.6.1" }
+          )
+
+          foreach ($item in $versions) {
+            $source = Join-Path $packages "Microsoft.NETFramework.ReferenceAssemblies.$($item.Package).1.0.3\build\.NETFramework\$($item.Framework)"
+
+            if (-not (Test-Path $source)) {
+              throw "Reference assemblies not found: $source"
+            }
+
+            Copy-Item -Path $source -Destination $frameworkRoot -Recurse -Force
+          }
+
+          "FRAMEWORK_REFERENCE_ROOT=$referenceRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Publish ASP.NET website
+        shell: pwsh
+        run: |
+          $project = "PartsUnlimited-aspnet45/src/PartsUnlimitedWebsite/PartsUnlimitedWebsite.csproj"
+          $publishDir = "D:\a\PartsUnlimitedE2E\published"
+
+          New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
+
+          msbuild $project /m /p:Configuration=Release "/p:TargetFrameworkRootPath=$env:FRAMEWORK_REFERENCE_ROOT" /nologo /verbosity:m /t:Build /t:pipelinePreDeployCopyAllFilesToOneFolder "/p:_PackageTempDir=$publishDir\"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "ASP.NET publish failed"
+          }
+
+          if (-not (Test-Path "$publishDir\Web.config")) {
+            Write-Host "Published directory contents:"
+            Get-ChildItem $publishDir -Recurse
+            throw "Web.config was not found in the published directory"
+          }
+
+          Write-Host "ASP.NET application published successfully."
+
+      - name: Upload artifact for deployment
         uses: actions/upload-artifact@v4
         with:
           name: ASP-app
           path: 'D:\a\PartsUnlimitedE2E\published\**'
+          if-no-files-found: error
 
   deploy:
-    runs-on: windows-latest
+    runs-on: windows-2022
     needs: build
+
     permissions:
       id-token: write
       contents: read
 
     steps:
-      - name: Download artifact from build job
+      - name: Download artifact
         uses: actions/download-artifact@v4
         with:
           name: ASP-app
